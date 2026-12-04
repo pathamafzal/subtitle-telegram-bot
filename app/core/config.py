@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     environment: str = "development"
     log_level: str = "INFO"
     log_json: bool = True
+    cpanel_mode: bool = False
+    cpanel_data_dir: Path = Path("data")
 
     # Database
     database_url: str = (
@@ -149,4 +151,12 @@ class Settings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Return cached application settings instance."""
-    return Settings()
+    settings = Settings()
+    if settings.cpanel_mode:
+        data_dir = settings.cpanel_data_dir.resolve()
+        data_dir.mkdir(parents=True, exist_ok=True)
+        settings.cpanel_data_dir = data_dir
+        settings.database_url = f"sqlite+aiosqlite:///{(data_dir / 'bot.sqlite3').as_posix()}"
+        settings.temp_dir = data_dir / "tmp"
+        settings.enable_background_workers = False
+    return settings

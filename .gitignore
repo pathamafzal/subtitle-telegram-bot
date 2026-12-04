@@ -39,6 +39,7 @@ env/
 htmlcov/
 
 # Database / Temp / Logs
+/data/
 *.db
 *.sqlite3
 tmp/

@@ -27,6 +27,7 @@ from app.bot.middlewares.context import (
 from app.core.cache import CacheManager
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ConfigurationError
+from app.core.local_cache import LocalCacheManager
 from app.core.logging import configure_logging, get_logger
 from app.core.rate_limit import RateLimiter
 from app.database.session import DatabaseManager
@@ -49,13 +50,19 @@ def build_container(
     settings: Settings,
     *,
     db: DatabaseManager,
-    redis_client: Redis,
+    redis_client: Redis | None = None,
     registry: ProviderRegistry | None = None,
     arq_pool: object | None = None,
 ) -> ServiceContainer:
     """Assemble services and infrastructure dependencies via explicit injection."""
-    cache = CacheManager(redis_client)
-    rate_limiter = RateLimiter(redis_client)
+    if settings.cpanel_mode:
+        cache: CacheManager = LocalCacheManager(settings.cpanel_data_dir / "cache")
+        rate_limiter = RateLimiter(None, local_cache=cache)
+    else:
+        if redis_client is None:
+            raise ConfigurationError("Redis is required outside CPANEL_MODE")
+        cache = CacheManager(redis_client)
+        rate_limiter = RateLimiter(redis_client)
     prov_registry = registry or ProviderRegistry(
         [
             OpenSubtitlesProvider(settings),
@@ -165,9 +172,11 @@ async def run_bot() -> None:
         raise ConfigurationError("BOT_TOKEN must be configured before starting the bot")
 
     db = DatabaseManager(settings)
-    redis = Redis.from_url(settings.redis_url, decode_responses=False)
+    redis = (
+        None if settings.cpanel_mode else Redis.from_url(settings.redis_url, decode_responses=False)
+    )
     arq_pool = None
-    if settings.enable_background_workers:
+    if redis is not None and settings.enable_background_workers:
         try:
             arq_pool = await create_pool(RedisSettings.from_dsn(settings.redis_url))
         except Exception as exc:
@@ -175,18 +184,21 @@ async def run_bot() -> None:
 
     container = build_container(settings, db=db, redis_client=redis, arq_pool=arq_pool)
 
-    # Verify PostgreSQL & Redis connectivity at startup
+    # Verify the selected storage backends at startup.
     db_ok = await db.ping()
-    redis_ok = await container.cache.ping()
+    cache_ok = await container.cache.ping()
     if not db_ok:
-        logger.error("PostgreSQL ping failed on startup")
-    if not redis_ok:
-        logger.error("Redis ping failed on startup")
+        logger.error("Database ping failed on startup")
+    if not cache_ok:
+        logger.error("Cache ping failed on startup")
+    if settings.cpanel_mode and not (db_ok and cache_ok):
+        await db.dispose()
+        raise ConfigurationError("Local database or cache is not available")
 
     with suppress(Exception):
         await container.admin_service.sync_providers_to_db()
 
-    storage: BaseStorage = RedisStorage(redis=redis) if redis_ok else MemoryStorage()
+    storage: BaseStorage = RedisStorage(redis=redis) if redis and cache_ok else MemoryStorage()
     dp = create_dispatcher(container, storage=storage)
     proxy_url = settings.telegram_proxy_url.get_secret_value().strip() or None
     bot = Bot(
@@ -217,7 +229,8 @@ async def run_bot() -> None:
         await container.registry.close_all()
         if arq_pool is not None:
             await arq_pool.aclose()
-        await redis.aclose()
+        if redis is not None:
+            await redis.aclose()
         await db.dispose()
         logger.info("Subtitle bot shut down cleanly")
 

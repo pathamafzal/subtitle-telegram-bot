@@ -157,6 +157,53 @@ docker compose down
 
 ---
 
+## Shared hosting / cPanel
+
+Use this profile on a single shared-hosting account that allows long-running
+processes and provides Terminal or SSH, Bash, `flock`, and Python 3.11 or newer.
+The bot polls Telegram, stores user data in `data/bot.sqlite3`, and keeps
+search sessions, rate limits, and inline links in a local cache under `data/cache`.
+
+1. Clone the repository outside `public_html`. Use the Python virtualenv created
+   by **Setup Python App**, or create a local one with `python3 -m venv .venv`.
+2. From the project directory, create a private environment file and install
+   the dependencies:
+
+   ```bash
+   cp -n .env.example .env
+   chmod 600 .env
+   .venv/bin/python -m pip install -r requirements.txt
+   ```
+
+   Set `BOT_TOKEN`, at least one subtitle API key, and `CPANEL_MODE=true` in
+   `.env`. Use an empty proxy setting if this server can reach the API directly.
+   The cPanel profile uses SQLite and disables ARQ workers.
+3. Run the supervisor from Terminal for the first check:
+
+   ```bash
+   bash deploy/run_forever.sh
+   ```
+
+   It applies the migrations before polling. In a separate terminal, check
+   `tail -f data/polling.log`. Test `/start` in Telegram, then press
+   `Ctrl+C` in the supervisor terminal.
+4. In **cPanel → Cron Jobs**, add the following command at a suitable interval
+   such as every five minutes. Replace the home path with your account’s path:
+
+   ```bash
+   bash /home/USER/subtitle-telegram-bot/deploy/keepalive.sh
+   ```
+
+   If you use cPanel’s own virtualenv, pass its Python executable as the second
+   path in either script, for example
+   `bash deploy/run_forever.sh /home/USER/virtualenv/subtitle-telegram-bot/3.12/bin/python`.
+   The supervisor restarts the bot after exits, and the lock prevents duplicate
+   polling processes from this checkout when Cron runs again.
+
+Logs are in `data/polling.log` and `data/supervisor.log`. The SQLite database
+starts empty and uses its own data directory. Back up `data/bot.sqlite3` using
+SQLite’s backup facility or copy it while the bot is stopped.
+
 ## Database Setup, Migrations, Backup & Restore
 
 ### Running Migrations

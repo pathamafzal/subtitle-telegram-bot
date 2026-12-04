@@ -104,8 +104,10 @@ async def cmd_admin_health(message: Message, container: ServiceContainer) -> Non
 
     lines = [
         tr("<b>Infrastructure Health</b>\n", "<b>سلامت سرویس‌ها</b>\n"),
-        f"• PostgreSQL: <b>{_health_label(infra['postgres'])}</b>",
-        f"• Redis: <b>{_health_label(infra['redis'])}</b>",
+        f"• {'SQLite' if container.settings.cpanel_mode else 'PostgreSQL'}: "
+        f"<b>{_health_label(infra['postgres'])}</b>",
+        f"• {tr('Local cache', 'کش محلی') if container.settings.cpanel_mode else 'Redis'}: "
+        f"<b>{_health_label(infra['redis'])}</b>",
         f"• {tr('Bot process', 'پردازهٔ ربات')}: <b>{_health_label(infra['bot'])}</b>",
         tr("\n<b>Sources</b>", "\n<b>منابع</b>"),
     ]

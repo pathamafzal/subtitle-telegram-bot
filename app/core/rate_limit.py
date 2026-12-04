@@ -1,4 +1,4 @@
-"""Redis-backed rate limiting for users, global traffic, and providers."""
+"""Fixed-window rate limiting for users, global traffic, and providers."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.core.cache import CacheManager
 from app.core.exceptions import RateLimitExceededError
 from app.core.logging import get_logger
 
@@ -25,10 +26,19 @@ class RateLimitResult:
 
 
 class RateLimiter:
-    """Fixed-window atomic Redis rate limiter."""
+    """Use atomic counters in the selected backend."""
 
-    def __init__(self, redis_client: Redis, *, key_prefix: str = "subbot:rl") -> None:
+    def __init__(
+        self,
+        redis_client: Redis | None,
+        *,
+        key_prefix: str = "subbot:rl",
+        local_cache: CacheManager | None = None,
+    ) -> None:
+        if (redis_client is None) == (local_cache is None):
+            raise ValueError("Configure exactly one rate limit backend")
         self.redis = redis_client
+        self.local_cache = local_cache
         self.key_prefix = key_prefix
 
     async def check_limit(
@@ -49,10 +59,16 @@ class RateLimiter:
         key = f"{self.key_prefix}:{scope}:{identifier}:{bucket}"
 
         try:
-            async with self.redis.pipeline(transaction=True) as pipe:
-                pipe.incr(key)
-                pipe.expire(key, window_seconds + 2)
-                count, _ = await pipe.execute()
+            if self.redis is not None:
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    pipe.incr(key)
+                    pipe.expire(key, window_seconds + 2)
+                    count, _ = await pipe.execute()
+            else:
+                assert self.local_cache is not None
+                count = await self.local_cache.increment_counter(
+                    "rate_limit", key, ttl_seconds=window_seconds + 2
+                )
             current = int(count)
             allowed = current <= limit
             remaining = max(0, limit - current)
